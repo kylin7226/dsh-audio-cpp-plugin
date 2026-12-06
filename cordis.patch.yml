@@ -3,12 +3,28 @@
       name: 'dsh-audio-cpp-plugin'
       config:
         serverUrl: http://127.0.0.1:8080
+    # ── Voice input (ASR) ────────────────────────────────────────────────
+    # `auto` follows autoOrder; audio-cpp leads so a reachable local server
+    # speaks first, with the shipped recognizers as fallbacks. Profiles that
+    # compose the official voice-input bundle can override this row instead.
     - id: speech-to-text
       name: '@deepseek-ai/dsh-experimental-speech-to-text'
       config:
-        defaultProvider: audio-cpp
+        defaultProvider: auto
+        autoOrder: [audio-cpp, deepseek-asr, sensevoice-local]
         language: auto
     - id: api-speech-to-text
       name: '@deepseek-ai/dsh-experimental-api-speech-to-text'
     - id: ui-voice-input
       name: '@deepseek-ai/dsh-experimental-client-ui-voice-input'
+    # ── Read aloud (TTS, DSH >= 0.2.3) ───────────────────────────────────
+    # The native read-aloud feature speaks assistant answers through the
+    # audio.cpp provider registered by this plugin.
+    - id: text-to-speech
+      name: '@deepseek-ai/dsh-text-to-speech'
+      config:
+        defaultProvider: audio-cpp
+    - id: read-aloud
+      name: '@deepseek-ai/dsh-read-aloud'
+    - id: ui-read-aloud
+      name: '@deepseek-ai/dsh-client-ui-read-aloud'

@@ -9,6 +9,7 @@ audio.cpp 是纯 C++ 的 ggml 音频模型推理引擎（ASR、TTS、VAD、声�
 ## 功能
 
 - **GUI 语音输入** — 向 Harness 语音输入子系统注册 `speechToText` provider（`audio-cpp`），输入框的麦克风按钮直接走你的 audio.cpp ASR 模型转写。音频全程留在你自己的基础设施上。
+- **原生回答朗读（DSH 0.2.3+）** — 向 Harness 合成注册表注册 `textToSpeech` provider（`audio-cpp`），内置的朗读功能直接通过你的 audio.cpp TTS 模型以 16-bit 单声道 PCM 流朗读助手回答。音色菜单自动跟随服务端参考音色库；内置音色 ID 可在高级设置中补充。
 - **`speech_transcribe` 工具** — 把本地音频文件转成文字。WAV 直传；mp3/flac/m4a/ogg 等格式经 ffmpeg 转换。返回文本及音频/推理时长。单次输入上限 512 MB 以保护宿主，更长的录音请先切分。
 - **`speech_synthesize` 工具** — 把文字合成为本地 WAV 文件，可选音色与语气指令。未指定音色时用服务端默认；对需要参考音频的零样本模型（如 CosyVoice3），自动取音色库第一个音色。Agent 可用 `present` 把音频交付给你。
 - **模型自动发现** — 模型 id 可配置，也可留空时由插件从服务端 `/v1/models` 按任务（`asr` / `tts`）自动选取。
@@ -24,7 +25,7 @@ audio.cpp 是纯 C++ 的 ggml 音频模型推理引擎（ASR、TTS、VAD、声�
 
 | 要求 | 说明 |
 |---|---|
-| DeepSeek Harness `>= 0.2.2-rc.1` | 使用 DSH 自带的实验性语音输入包 |
+| DeepSeek Harness `>= 0.2.3-alpha.4` | v2 使用 DSH 原生 `textToSpeech` 注册表与朗读组件；DSH 0.2.2 请用插件 v1.4.x |
 | 运行中的 [audio.cpp](https://github.com/0xShug0/audio.cpp) 服务 | 至少注册一个 ASR 模型和一个 TTS 模型，见下文 |
 | ffmpeg（可选） | 仅转写非 WAV 文件时需要；在宿主 PATH 中或配置 `ffmpegPath` |
 
@@ -111,6 +112,9 @@ Bundle 会插入四行：插件本体、DSH 语音转写服务（默认 provider
 | `asrMode` | `auto` | `offline` 整段解码一次返回，`stream` 增量返回转写事件。`auto` 与 `offline` 都走非实时；GUI 语音输入始终走实时。 |
 | `asrLanguages` | `['auto','zh','en','yue','ja','ko']` | GUI 语音输入语言选择器提供的语言提示。按你实际 ASR 模型支持的语言填写（如 Qwen3-ASR 支持更多）。`auto` 始终包含。 |
 | `allowOutputOutsideWorkspace` | `false` | 为 false 时 `speech_synthesize` 只能写入当前会话工作区；启用后允许任意输出路径。 |
+| `ttsSampleRate` | `24000` | 向原生朗读播放器声明的采样率；须与服务端 TTS 输出一致（CosyVoice3 输出 24 kHz）。 |
+| `ttsMaxCharacters` | `5000` | 单次朗读合成接受的最长文本。 |
+| `readAloudVoices` | `[]` | 朗读菜单的额外音色 ID——用于服务端不枚举的内置音色（如 Kokoro 的 `af_heart`）。 |
 | `asrOptions` | `{}` | `/v1/audio/transcriptions` 的请求参数，以 `options` 表单字段发送 |
 | `ttsOptions` | `{}` | `/v1/audio/speech` 的请求参数，以 `options` 发送 |
 | `stripTags` | `true` | 清理转写文本中的 `<\|...\|>` 模型标签 |

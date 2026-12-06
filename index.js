@@ -2,9 +2,11 @@
  * dsh-audio-cpp-plugin: native audio capabilities for DeepSeek Harness,
  * backed by an audio.cpp server (OpenAI-compatible HTTP API).
  *
- * Current capabilities:
- * - A `speechToText` provider so the native GUI voice input (microphone)
- *   transcribes through the server's ASR model.
+ * Native integrations (DSH >= 0.2.3):
+ * - A `speechToText` provider so the GUI voice input (microphone) transcribes
+ *   through the server's ASR model; participates in `auto` provider selection.
+ * - A `textToSpeech` provider so the native read-aloud feature speaks assistant
+ *   answers through the server's TTS model as a 16-bit mono PCM stream.
  * - `speech_transcribe` (audio file -> text) and `speech_synthesize`
  *   (text -> WAV file) agent tools.
  *
@@ -19,12 +21,13 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { SpeechSynthesisError } from '@deepseek-ai/dsh-text-to-speech'
 
 /** Stable Loader identity. */
 export const name = 'audio-cpp-plugin'
 
 /** Services this plugin consumes; activation waits for them. */
-export const inject = ['tools', 'speechToText', 'fs', 'workingDirectory']
+export const inject = ['tools', 'speechToText', 'textToSpeech', 'fs', 'workingDirectory', 'timer']
 
 /** Validated client configuration. */
 export const Config = z.object({
@@ -39,6 +42,9 @@ export const Config = z.object({
   requestTimeoutMs: z.number().min(1000).default(300000),
   ffmpegPath: z.string().default('ffmpeg'),
   allowOutputOutsideWorkspace: z.boolean().default(false),
+  ttsSampleRate: z.number().min(8000).max(96000).default(24000),
+  ttsMaxCharacters: z.number().min(100).default(5000),
+  readAloudVoices: z.array(z.string()).default([]),
   asrOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({}),
   ttsOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({})
 })
@@ -347,7 +353,48 @@ function createClient(config) {
     return res.json()
   }
 
-  return { base, transcribe, synthesize, health, listModels }
+  /**
+   * Synthesize text and yield its audio as headerless signed 16-bit mono PCM
+   * chunks, the one encoding `ctx.textToSpeech` providers stream. The server
+   * answers offline models with a complete WAV; its data chunk is already
+   * pcm-s16le, so slicing it into playback-sized pieces needs no conversion.
+   */
+  async function* synthesizePcm({ text, voice, signal }) {
+    const { buf } = await synthesize({ text, voice, signal })
+    const pcm = wavPcmPayload(buf)
+    if (pcm === undefined) {
+      throw new SpeechSynthesisError('service-error', 'audio.cpp returned WAV without a readable PCM data chunk')
+    }
+    // ~100 ms of audio per pull at the configured rate keeps playback responsive.
+    const chunkBytes = Math.max(2, Math.round(config.ttsSampleRate / 10) * 2)
+    for (let off = 0; off < pcm.length; off += chunkBytes) {
+      signal?.throwIfAborted()
+      yield pcm.subarray(off, Math.min(off + chunkBytes, pcm.length))
+    }
+  }
+
+  return { base, transcribe, synthesize, synthesizePcm, health, listModels, listVoices }
+}
+
+/** Extract the pcm-s16le payload from a canonical mono 16-bit WAV buffer. */
+function wavPcmPayload(buf) {
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') return undefined
+  let off = 12
+  while (off + 8 <= buf.length) {
+    const id = buf.toString('ascii', off, off + 4)
+    const size = buf.readUInt32LE(off + 4)
+    const body = off + 8
+    if (id === 'fmt ' && size >= 16 && body + 16 <= buf.length) {
+      const channels = buf.readUInt16LE(body + 2)
+      const bits = buf.readUInt16LE(body + 14)
+      if (channels !== 1 || bits !== 16) return undefined
+    } else if (id === 'data') {
+      const available = Math.max(0, buf.length - body)
+      return buf.subarray(body, body + Math.min(size, available))
+    }
+    off = body + size + (size & 1)
+  }
+  return undefined
 }
 
 /** Convert any non-WAV audio to 16 kHz mono PCM16 WAV with ffmpeg. */
@@ -430,46 +477,6 @@ function readJsonBody(req, limit = 65536) {
   })
 }
 
-/**
- * Same-origin fence for the configuration routes, mirroring the host's own
- * trust model: the Host authority must be loopback, the carrier's bind
- * address, a declared trusted host, or the carrier origin; a browser-stated
- * Origin must additionally match that authority.
- */
-function createOriginFence(ctx) {
-  const authorityName = host => {
-    const lower = String(host).toLowerCase()
-    return lower.startsWith('[') ? lower.slice(1, lower.indexOf(']')) : lower.split(':')[0]
-  }
-  const trusted = host => {
-    const name = authorityName(host)
-    if (name === 'localhost' || name === '::1' || name.startsWith('127.')) return true
-    const bind = ctx.get('webServer')?.host
-    if (typeof bind === 'string' && bind !== '' && name === authorityName(bind)) return true
-    const declared = ctx.get('connection')?.trustedHosts
-    if (Array.isArray(declared)) {
-      for (const entry of declared) {
-        if (typeof entry === 'string' && authorityName(entry) === name) return true
-      }
-    }
-    try {
-      if (new URL(ctx.get('webServer').getOrigin()).host === String(host).toLowerCase()) return true
-    } catch { /* carrier origin unavailable */ }
-    return false
-  }
-  return req => {
-    const host = req.headers.host
-    if (host !== undefined && !trusted(host)) return false
-    const origin = req.headers.origin
-    if (origin !== undefined) {
-      try {
-        if (new URL(origin).host !== host) return false
-      } catch { return false }
-    }
-    return true
-  }
-}
-
 /** Keep only known configuration fields with sane types; reject bad URLs. */
 function sanitizeConfig(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -506,6 +513,24 @@ function sanitizeConfig(input) {
   if (input.allowOutputOutsideWorkspace !== undefined) {
     if (typeof input.allowOutputOutsideWorkspace !== 'boolean') throw new Error('allowOutputOutsideWorkspace must be a boolean')
     out.allowOutputOutsideWorkspace = input.allowOutputOutsideWorkspace
+  }
+  if (input.ttsSampleRate !== undefined) {
+    if (typeof input.ttsSampleRate !== 'number' || !Number.isFinite(input.ttsSampleRate) || input.ttsSampleRate < 8000 || input.ttsSampleRate > 96000) {
+      throw new Error('ttsSampleRate must be a number between 8000 and 96000')
+    }
+    out.ttsSampleRate = Math.round(input.ttsSampleRate)
+  }
+  if (input.ttsMaxCharacters !== undefined) {
+    if (typeof input.ttsMaxCharacters !== 'number' || !Number.isFinite(input.ttsMaxCharacters) || input.ttsMaxCharacters < 100) {
+      throw new Error('ttsMaxCharacters must be a number >= 100')
+    }
+    out.ttsMaxCharacters = Math.round(input.ttsMaxCharacters)
+  }
+  if (input.readAloudVoices !== undefined) {
+    if (!Array.isArray(input.readAloudVoices) || input.readAloudVoices.some(item => typeof item !== 'string')) {
+      throw new Error('readAloudVoices must be an array of strings')
+    }
+    out.readAloudVoices = [...new Set(input.readAloudVoices.map(item => item.trim()).filter(item => item !== ''))]
   }
   if (input.stripTags !== undefined) {
     if (typeof input.stripTags !== 'boolean') throw new Error('stripTags must be a boolean')
@@ -549,6 +574,9 @@ function configView(config) {
     requestTimeoutMs: config.requestTimeoutMs,
     ffmpegPath: config.ffmpegPath,
     allowOutputOutsideWorkspace: config.allowOutputOutsideWorkspace === true,
+    ttsSampleRate: config.ttsSampleRate ?? 24000,
+    ttsMaxCharacters: config.ttsMaxCharacters ?? 5000,
+    readAloudVoices: Array.isArray(config.readAloudVoices) ? config.readAloudVoices : [],
     asrOptions: config.asrOptions ?? {},
     ttsOptions: config.ttsOptions ?? {}
   }
@@ -562,7 +590,6 @@ function configView(config) {
  */
 function registerConfigRoutes(ctx, config) {
   ctx.inject(['webServer', 'configEditor'], child => {
-    const fence = createOriginFence(child)
     const base = config.serverUrl.replace(/\/+$/, '')
 
     /** Best-effort short-timeout probe of the audio.cpp server for the UI. */
@@ -580,8 +607,11 @@ function registerConfigRoutes(ctx, config) {
       const disposeRead = child.webServer.register({
         kind: 'exact',
         path: '/audio-cpp-plugin/config',
-        handler: async (req, res) => {
-          if (!fence(req)) return sendJson(res, 403, { error: 'untrusted origin' })
+        // DSH >= 0.2.2-rc.2 authenticates routes natively; `required` admits
+        // only a live Peer and applies the host's own origin checks.
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (peer === undefined) return sendJson(res, 403, { error: 'authentication required' })
           if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'method not allowed' })
 
           // Everything below is read live from the server on every request:
@@ -617,9 +647,22 @@ function registerConfigRoutes(ctx, config) {
           if (config.asrModel && !list.some(m => m.id === config.asrModel)) missing.push(config.asrModel)
           if (config.ttsModel && !list.some(m => m.id === config.ttsModel)) missing.push(config.ttsModel)
 
+          // Native speech-service selections, so the page can show which
+          // provider the GUI microphone and read-aloud actually use.
+          let speech = null
+          try {
+            const stt = child.get('speechToText')
+            const tts = child.get('textToSpeech')
+            speech = {
+              stt: stt ? stt.snapshot() : null,
+              tts: tts ? tts.snapshot() : null
+            }
+          } catch { /* services not composed in this profile */ }
+
           sendJson(res, 200, {
             status,
             config: configView(config),
+            speech,
             server: {
               health: healthProbe.ok ? healthProbe.body : null,
               models: list,
@@ -646,8 +689,9 @@ function registerConfigRoutes(ctx, config) {
       const disposeWrite = child.webServer.register({
         kind: 'exact',
         path: '/audio-cpp-plugin/config/save',
-        handler: async (req, res) => {
-          if (!fence(req)) return sendJson(res, 403, { error: 'untrusted origin' })
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (peer === undefined) return sendJson(res, 403, { error: 'authentication required' })
           if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' })
           const entry = child.fiber.entry
           const editor = child.get('configEditor')
@@ -678,10 +722,140 @@ function registerConfigRoutes(ctx, config) {
 }
 
 /**
- * Register the speech provider and the two agent tools.
- * @param ctx - Host context with tools, speechToText, fs, workingDirectory.
+ * Register the speech providers and the two agent tools.
+ * @param ctx - Host context with tools, speechToText, textToSpeech, fs, workingDirectory.
  * @param config - validated client configuration.
  */
+
+/** Map a transport/server failure onto the classified synthesis failure codes. */
+function synthesisFailure(error) {
+  if (error instanceof SpeechSynthesisError) return error
+  const message = error?.message ?? String(error)
+  if (/Cancelled|aborted/i.test(message)) return new SpeechSynthesisError('service-error', message, { cause: error })
+  if (/timed out|timeout/i.test(message)) return new SpeechSynthesisError('timeout', message, { cause: error })
+  if (/Cannot reach|Cannot resolve|connection refused|fetch failed/i.test(message)) {
+    return new SpeechSynthesisError('service-unavailable', message, { cause: error })
+  }
+  if (/HTTP 429/.test(message)) return new SpeechSynthesisError('rate-limited', message, { cause: error })
+  if (/HTTP 4\d\d/.test(message)) return new SpeechSynthesisError('text-rejected', message, { cause: error })
+  return new SpeechSynthesisError('service-error', message, { cause: error })
+}
+
+/**
+ * Register the audio.cpp synthesizer with `ctx.textToSpeech`. Voice ids are
+ * discovered asynchronously from the server's reference library; the provider
+ * re-registers when the roster changes so the read-aloud voice menu follows
+ * the server without a restart.
+ */
+function registerTtsProvider(ctx, config, client, log) {
+  ctx.effect(() => {
+    let disposed = false
+    let unregister
+    let currentVoices = []
+    // Availability tracks the last probe so the GUI can explain a refusal.
+    let availability = { phase: 'ready' }
+    const listeners = new Set()
+    const notify = () => { for (const listener of listeners) listener() }
+
+    const voiceMenu = () => {
+      const configured = Array.isArray(config.readAloudVoices)
+        ? config.readAloudVoices.filter(v => typeof v === 'string' && v.trim() !== '')
+        : []
+      const ordered = [...new Set([
+        ...(config.defaultVoice ? [config.defaultVoice] : []),
+        ...configured,
+        ...currentVoices
+      ])]
+      // The contract requires a non-empty menu; `default` asks the server to
+      // apply its own configured preset when nothing else is known yet.
+      return ordered.length > 0 ? ordered : ['default']
+    }
+
+    const makeProvider = voices => ({
+      info: {
+        id: 'audio-cpp',
+        name: 'audio.cpp TTS',
+        location: 'host-local',
+        audio: { encoding: 'pcm-s16le', sampleRate: config.ttsSampleRate ?? 24000 },
+        maxCharacters: config.ttsMaxCharacters ?? 5000,
+        voices
+      },
+      availability: {
+        snapshot: () => availability,
+        subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
+      },
+      synthesize: async function* (input, signal) {
+        try {
+          // `default` is our placeholder: omit the voice so the server applies
+          // its configured preset or the plugin's own library fallback.
+          const voice = input.voice === 'default' ? undefined : input.voice
+          yield* client.synthesizePcm({ text: input.text, voice, signal })
+          if (availability.phase !== 'ready') { availability = { phase: 'ready' }; notify() }
+        } catch (error) {
+          const failure = synthesisFailure(error)
+          if (failure.code === 'service-unavailable') {
+            availability = { phase: 'failed', message: failure.message }
+            notify()
+          }
+          throw failure
+        }
+      }
+    })
+
+    // Serialize installs: a duplicate id throws, so the previous registration
+    // must be fully withdrawn before the replacement registers.
+    let installing = Promise.resolve()
+    const install = voices => {
+      installing = installing.then(async () => {
+        if (disposed) return
+        const previous = unregister
+        unregister = undefined
+        if (previous) await previous()
+        if (disposed) return
+        unregister = ctx.textToSpeech.register(makeProvider(voices))
+      }).catch(error => {
+        if (!disposed) log.warn(`audio.cpp TTS provider install failed: ${error?.message ?? error}`)
+      })
+      return installing
+    }
+
+    void install(voiceMenu())
+
+    // Refresh the voice roster from the server; re-register only on change.
+    const refresh = async () => {
+      try {
+        const models = await client.listModels()
+        const ttsId = config.ttsModel || models.find(m => m.task === 'tts')?.id
+        const library = ttsId ? await client.listVoices(ttsId) : []
+        if (disposed) return
+        availability = { phase: 'ready' }
+        notify()
+        const next = [...new Set(library)]
+        if (next.join('\u0000') !== currentVoices.join('\u0000')) {
+          currentVoices = next
+          await install(voiceMenu())
+        }
+      } catch (error) {
+        if (disposed) return
+        availability = { phase: 'failed', message: describeFailure(error, config.serverUrl) }
+        notify()
+        log.warn(`audio.cpp TTS provider: ${availability.message}`)
+      }
+    }
+    void refresh()
+    const timer = ctx.interval(refresh, 60000)
+
+    return async () => {
+      disposed = true
+      timer()
+      await installing
+      const pending = unregister
+      unregister = undefined
+      if (pending) await pending()
+    }
+  })
+}
+
 export function apply(ctx, config) {
   const url = new URL(config.serverUrl)
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -700,6 +874,13 @@ export function apply(ctx, config) {
 
   // GUI settings page backend; inactive in profiles without a web carrier.
   registerConfigRoutes(ctx, config)
+
+  // Native read-aloud (DSH >= 0.2.3): a textToSpeech provider streams the
+  // server's synthesis as pcm-s16le. The voice menu must be non-empty and its
+  // first entry is the default; configured readAloudVoices win, then the
+  // configured defaultVoice, then the server's reference library, and finally
+  // a placeholder id that lets the server apply its own default preset.
+  registerTtsProvider(ctx, config, client, log)
 
   ctx.effect(() => {
     // Native GUI voice input: the browser records 16 kHz mono WAV and the

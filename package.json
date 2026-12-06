@@ -1,7 +1,7 @@
 {
   "name": "dsh-audio-cpp-plugin",
-  "version": "1.4.3",
-  "description": "Native audio capabilities for DeepSeek Harness backed by an audio.cpp server: GUI voice input (ASR/STT) plus speech_transcribe and speech_synthesize agent tools, with a settings page for server, models, and model options.",
+  "version": "2.0.0",
+  "description": "Native audio capabilities for DeepSeek Harness backed by an audio.cpp server: GUI voice input (ASR), native read-aloud (TTS) on DSH 0.2.3+, plus speech_transcribe and speech_synthesize agent tools and a settings page.",
   "type": "module",
   "license": "MIT",
   "author": "kylin7226",
@@ -45,12 +45,13 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.3-alpha.4 <0.3.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1",
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "@deepseek-ai/cordis": "^4.2.0-alpha.3",
+    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "^3.20.0-alpha.3",
+    "@deepseek-ai/dsh-text-to-speech": "^0.2.3-alpha.4"
   },
   "dsh": {
     "bundle": {

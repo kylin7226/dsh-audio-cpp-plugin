@@ -36,6 +36,18 @@ window.__ModuleLoader__.load({
       healthModels: '服务端已配置模型数',
       capabilitySummary: '能力汇总',
       modelsTitle: '服务端模型',
+      nativeTitle: '原生语音服务',
+      nativeHint: 'DSH 0.2.3+ 的麦克风语音输入与回答朗读直接走下面的提供方',
+      sttProvider: '语音输入（识别）',
+      ttsProvider: '回答朗读（合成）',
+      providerAuto: '自动',
+      providerNone: '未注册',
+      ttsVoiceMenu: '朗读音色菜单',
+      ttsSampleRate: '朗读采样率 (Hz)',
+      ttsSampleRateHint: '须与服务端 TTS 输出一致（CosyVoice3 为 24000）',
+      ttsMaxCharacters: '朗读单次字数上限',
+      readAloudVoices: '额外朗读音色',
+      readAloudVoicesHint: '逗号分隔；内置音色 ID 服务端不枚举，在此补充后出现在朗读菜单',
       modelsUnavailable: '无法读取模型列表',
       noModels: '服务端未返回任何模型',
       colModel: '模型 ID',
@@ -117,6 +129,18 @@ window.__ModuleLoader__.load({
       healthModels: 'Models configured',
       capabilitySummary: 'Capabilities',
       modelsTitle: 'Server models',
+      nativeTitle: 'Native speech services',
+      nativeHint: 'On DSH 0.2.3+, the GUI microphone and answer read-aloud run through the providers below',
+      sttProvider: 'Voice input (recognition)',
+      ttsProvider: 'Read aloud (synthesis)',
+      providerAuto: 'Automatic',
+      providerNone: 'not registered',
+      ttsVoiceMenu: 'Read-aloud voice menu',
+      ttsSampleRate: 'Read-aloud sample rate (Hz)',
+      ttsSampleRateHint: 'Must match the server TTS output (24000 for CosyVoice3)',
+      ttsMaxCharacters: 'Read-aloud characters per call',
+      readAloudVoices: 'Extra read-aloud voices',
+      readAloudVoicesHint: 'Comma-separated; built-in voice ids are not enumerated by the server — add them here to appear in the read-aloud menu',
       modelsUnavailable: 'The model list could not be read',
       noModels: 'The server advertises no models',
       colModel: 'Model id',
@@ -315,6 +339,7 @@ window.__ModuleLoader__.load({
     function Settings({ t }) {
       const [config, setConfig] = useState(null)
       const [server, setServer] = useState({ health: null, models: [], voices: [], capabilities: null })
+      const [speech, setSpeech] = useState(null)
       const [status, setStatus] = useState(null)
       const [texts, setTexts] = useState({ asrOptions: '', ttsOptions: '' })
       const [loading, setLoading] = useState(true)
@@ -325,6 +350,7 @@ window.__ModuleLoader__.load({
       const apply = useCallback(body => {
         setConfig(body.config)
         setServer(body.server ?? { health: null, models: [], voices: [] })
+        setSpeech(body.speech ?? null)
         setTexts({
           asrOptions: formatOptions(body.config?.asrOptions),
           ttsOptions: formatOptions(body.config?.ttsOptions)
@@ -342,6 +368,7 @@ window.__ModuleLoader__.load({
             // Only refresh the server side (voices for the newly picked model);
             // keep unsaved edits in the form.
             setServer(body.server ?? { health: null, models: [], voices: [] })
+            setSpeech(body.speech ?? null)
             setStatus(body.status ?? null)
             setMessage(null)
           } else {
@@ -530,6 +557,40 @@ window.__ModuleLoader__.load({
             )
         ),
 
+        // Native speech services (DSH >= 0.2.3): which provider the GUI
+        // microphone and read-aloud actually resolve to right now.
+        speech
+          ? h('section', { className: 'aac-panel' },
+            h('div', { className: 'aac-panel-head' },
+              h('span', { className: 'aac-title' }, t('nativeTitle'))
+            ),
+            h('div', { className: 'aac-hint' }, t('nativeHint')),
+            h('dl', { className: 'aac-kv' },
+              h('dt', null, t('sttProvider')),
+              h('dd', null, (() => {
+                const sel = speech.stt?.selection
+                if (!sel) return t('providerNone')
+                const view = speech.stt.providers.find(p => p.id === sel.providerId)
+                const label = view ? `${view.name} (${view.id})` : sel.providerId
+                return sel.mode === 'auto' ? `${t('providerAuto')} → ${label}` : label
+              })()),
+              h('dt', null, t('ttsProvider')),
+              h('dd', null, (() => {
+                const sel = speech.tts?.selected
+                if (!sel) return t('providerNone')
+                const view = speech.tts.providers.find(p => p.id === sel)
+                if (!view) return `${sel} (${t('providerNone')})`
+                const phase = view.availability?.phase ?? 'ready'
+                return `${view.name} (${view.id}) · ${phase} · ${view.audio?.sampleRate ?? '?'} Hz`
+              })()),
+              speech.tts?.providers?.find(p => p.id === speech.tts.selected)
+                ? [h('dt', null, t('ttsVoiceMenu')),
+                  h('dd', null, speech.tts.providers.find(p => p.id === speech.tts.selected).voices.join(', '))]
+                : null
+            )
+          )
+          : null,
+
         // Model-agnostic fields only: these mean the same thing for every family.
         h('div', { className: 'aac-grid' },
           h(Row, { label: t('serverUrl'), hint: t('serverUrlHint') },
@@ -714,6 +775,43 @@ window.__ModuleLoader__.load({
                     checked: config.allowOutputOutsideWorkspace === true,
                     disabled: busy,
                     onChange: event => patch('allowOutputOutsideWorkspace', event.target.checked)
+                  })
+                ),
+                h(Row, { label: t('ttsSampleRate'), hint: t('ttsSampleRateHint') },
+                  h('input', {
+                    className: 'aac-control',
+                    type: 'number',
+                    min: 8000,
+                    max: 96000,
+                    value: String(config.ttsSampleRate ?? 24000),
+                    disabled: busy,
+                    onChange: event => {
+                      const parsed = Number(event.target.value)
+                      if (Number.isFinite(parsed)) patch('ttsSampleRate', parsed)
+                    }
+                  })
+                ),
+                h(Row, { label: t('ttsMaxCharacters') },
+                  h('input', {
+                    className: 'aac-control',
+                    type: 'number',
+                    min: 100,
+                    value: String(config.ttsMaxCharacters ?? 5000),
+                    disabled: busy,
+                    onChange: event => {
+                      const parsed = Number(event.target.value)
+                      if (Number.isFinite(parsed)) patch('ttsMaxCharacters', parsed)
+                    }
+                  })
+                ),
+                h(Row, { label: t('readAloudVoices'), hint: t('readAloudVoicesHint') },
+                  h('input', {
+                    className: 'aac-control',
+                    type: 'text',
+                    value: (Array.isArray(config.readAloudVoices) ? config.readAloudVoices : []).join(', '),
+                    placeholder: 'af_heart, zf_xiaoxiao',
+                    disabled: busy,
+                    onChange: event => patch('readAloudVoices', event.target.value.split(',').map(s => s.trim()).filter(s => s !== ''))
                   })
                 )
               )

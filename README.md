@@ -9,6 +9,7 @@ audio.cpp is a pure-C++ ggml inference engine for audio models (ASR, TTS, VAD, v
 ## Features
 
 - **GUI voice input** — registers a `speechToText` provider (`audio-cpp`) with the Harness voice-input subsystem, so the composer's microphone button transcribes through your audio.cpp ASR model. Audio stays on your infrastructure.
+- **Native read aloud (DSH 0.2.3+)** — registers a `textToSpeech` provider (`audio-cpp`) with the Harness synthesis registry, so the built-in read-aloud action speaks assistant answers through your audio.cpp TTS model as a 16-bit mono PCM stream. The voice menu follows the server's reference library automatically; add built-in voice ids under Advanced settings.
 - **`speech_transcribe` agent tool** — transcribe a local audio file to text. WAV is sent directly; mp3/flac/m4a/ogg and other formats are converted with ffmpeg. Returns text plus audio/inference durations. Inputs are capped at 512 MB to protect the Host; split longer recordings first.
 - **`speech_synthesize` agent tool** — synthesize text to a local WAV file, with optional voice selection and speaking-style instruction. When no voice is given, the server default applies; for zero-shot models that require reference audio (e.g. CosyVoice3), the first voice-library entry is used. The agent can deliver the file to you with `present`.
 - **Model auto-discovery** — model ids come from configuration, or are discovered from the server's `/v1/models` roster by task (`asr` / `tts`).
@@ -24,7 +25,7 @@ The plugin is a stateless HTTP client: the audio.cpp server, its models, and its
 
 | Requirement | Notes |
 |---|---|
-| DeepSeek Harness `>= 0.2.2-rc.1` | Uses the experimental voice-input packages shipped with DSH |
+| DeepSeek Harness `>= 0.2.3-alpha.4` | v2 uses the native `textToSpeech` registry and read-aloud rows shipped with DSH; for DSH 0.2.2 use plugin v1.4.x |
 | A running [audio.cpp](https://github.com/0xShug0/audio.cpp) server | With at least one ASR model and one TTS model registered; see below |
 | ffmpeg (optional) | Only for transcribing non-WAV files; must be on the Host's PATH or set `ffmpegPath` |
 
@@ -111,6 +112,9 @@ The same fields are editable by hand in the profile's `cordis.patch.yml` (the us
 | `asrMode` | `auto` | `offline` for one answer, `stream` for incremental transcript events. `auto` and `offline` both use the offline path; the GUI voice input always streams. |
 | `asrLanguages` | `['auto','zh','en','yue','ja','ko']` | Language hints offered in the GUI voice-input picker. Set these to what your ASR model actually supports (e.g. Qwen3-ASR covers many more). `auto` is always included. |
 | `allowOutputOutsideWorkspace` | `false` | When false, `speech_synthesize` may only write inside the current session workspace. Enable to allow arbitrary output paths. |
+| `ttsSampleRate` | `24000` | Sample rate advertised to the native read-aloud player; must match the server TTS output (CosyVoice3 emits 24 kHz). |
+| `ttsMaxCharacters` | `5000` | Longest text one read-aloud synthesis call accepts. |
+| `readAloudVoices` | `[]` | Extra voice ids for the read-aloud menu — use this for built-in voices the server does not enumerate (e.g. Kokoro's `af_heart`). |
 | `asrOptions` | `{}` | Request options for `/v1/audio/transcriptions`, sent as the `options` form field |
 | `ttsOptions` | `{}` | Request options for `/v1/audio/speech`, sent as `options` |
 | `stripTags` | `true` | Strip `<\|...\|>` model tags from transcripts |
