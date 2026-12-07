@@ -63,6 +63,23 @@ window.__ModuleLoader__.load({
       colDevice: '设备',
       colConfigured: '已配置',
       colLoaded: '已加载',
+      colCapabilities: '能力',
+      capStreamingBadge: '流式',
+      capSpeedBadge: '语速',
+      capSeedBadge: '种子',
+      capInstructBadge: '指令',
+      capTimestampsBadge: '时间戳',
+      expandParams: '参数',
+      collapseParams: '收起',
+      paramsTitle: '声明的请求参数',
+      paramName: '参数名',
+      paramType: '类型',
+      paramDefault: '默认值',
+      paramValues: '可选值',
+      paramDesc: '说明',
+      sessionOptionsTitle: '服务端会话选项',
+      deviceLabel: '设备',
+      configuredLabel: '已配置',
       chipSelected: '已选',
       chipAuto: '自动选中',
       yes: '是',
@@ -162,6 +179,23 @@ window.__ModuleLoader__.load({
       colDevice: 'Device',
       colConfigured: 'Configured',
       colLoaded: 'Loaded',
+      colCapabilities: 'Capabilities',
+      capStreamingBadge: 'stream',
+      capSpeedBadge: 'speed',
+      capSeedBadge: 'seed',
+      capInstructBadge: 'instruct',
+      capTimestampsBadge: 'timestamps',
+      expandParams: 'Params',
+      collapseParams: 'Hide',
+      paramsTitle: 'Declared request options',
+      paramName: 'Name',
+      paramType: 'Type',
+      paramDefault: 'Default',
+      paramValues: 'Values',
+      paramDesc: 'Description',
+      sessionOptionsTitle: 'Server session options',
+      deviceLabel: 'Device',
+      configuredLabel: 'Configured',
       chipSelected: 'selected',
       chipAuto: 'auto',
       yes: 'yes',
@@ -312,6 +346,12 @@ window.__ModuleLoader__.load({
 .aac-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .aac-table td .aac-chip { margin-left: 8px; }
 .aac-ok { color: var(--dsw-alias-state-success-primary); }
+.aac-caps { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.aac-expand { padding: 2px 8px; font-size: 11px; }
+.aac-param-row td { background: var(--dsw-alias-bg-layer-1); }
+.aac-param-box { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; }
+.aac-param-table { font-size: 11px; }
+.aac-session { white-space: pre-wrap; font-size: 11px; word-break: break-all; }
 `
 
     function api(path) {
@@ -358,6 +398,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [message, setMessage] = useState(null)
       const [showAdvanced, setShowAdvanced] = useState(false)
+      const [expandedModel, setExpandedModel] = useState(null)
 
       const apply = useCallback(body => {
         setConfig(body.config)
@@ -464,6 +505,15 @@ window.__ModuleLoader__.load({
         : LANGUAGES
       const languageValue = languageChoices.includes(config.language) ? config.language : 'auto'
 
+      // Placeholder examples built from the selected model's declared options,
+      // so the advanced editors show real names and defaults, not generic ones.
+      const optionsExample = (task, configuredId) => {
+        const entry = models.find(m => m.id === configuredId) ?? models.find(m => m.task === task)
+        const params = (entry?.params ?? []).filter(p => p.default !== undefined && p.name !== 'language')
+        if (params.length === 0) return t('optionsPlaceholder')
+        return params.slice(0, 4).map(p => `${p.name} = ${typeof p.default === 'string' && /\s/.test(p.default) ? `"${p.default}"` : p.default}`).join('\n')
+      }
+
       return h('div', { className: 'aac-root' },
         h('style', null, css),
 
@@ -533,15 +583,24 @@ window.__ModuleLoader__.load({
                   h('th', null, t('colFamily')),
                   h('th', null, t('colTask')),
                   h('th', null, t('colMode')),
-                  h('th', null, t('colDevice')),
-                  h('th', null, t('colConfigured')),
-                  h('th', null, t('colLoaded'))
+                  h('th', null, t('colCapabilities')),
+                  h('th', null, t('colLoaded')),
+                  h('th', null, '')
                 )),
                 h('tbody', null, models.map(model => {
                   const isSelected = model.id === config.asrModel || model.id === config.ttsModel
                   const isEffective = (!config.asrModel && model.task === 'asr' && model.id === asrModels[0]?.id) ||
                     (!config.ttsModel && model.task === 'tts' && model.id === ttsModels[0]?.id)
-                  return h('tr', {
+                  const caps = model.capabilities ?? {}
+                  const badges = [
+                    caps.streaming && t('capStreamingBadge'),
+                    caps.speed && t('capSpeedBadge'),
+                    caps.seed && t('capSeedBadge'),
+                    caps.instruct && t('capInstructBadge'),
+                    caps.timestamps && t('capTimestampsBadge')
+                  ].filter(Boolean)
+                  const expanded = expandedModel === model.id
+                  const rows = [h('tr', {
                     key: model.id,
                     className: isSelected || isEffective ? 'aac-selected' : undefined
                   },
@@ -556,14 +615,54 @@ window.__ModuleLoader__.load({
                     h('td', null, h('span', { className: 'aac-mono' }, model.family ?? '—')),
                     h('td', null, model.task ?? '—'),
                     h('td', null, model.mode ?? '—'),
-                    h('td', null, model.device === undefined ? '—' : String(model.device)),
-                    h('td', null, model.configured === true
-                      ? h('span', { className: 'aac-muted' }, t('yes'))
-                      : h('span', { className: 'aac-muted' }, t('no'))),
+                    h('td', null, badges.length > 0
+                      ? h('span', { className: 'aac-caps' }, badges.map(label => h('span', { key: label, className: 'aac-chip' }, label)))
+                      : h('span', { className: 'aac-muted' }, '—')),
                     h('td', null, model.loaded === true
                       ? h('span', { className: 'aac-ok' }, t('yes'))
-                      : h('span', { className: 'aac-muted' }, t('no')))
-                  )
+                      : h('span', { className: 'aac-muted' }, t('no'))),
+                    h('td', null, (model.params?.length > 0 || model.session_options)
+                      ? h('button', {
+                          className: 'aac-btn aac-expand',
+                          'aria-expanded': expanded,
+                          onClick: () => setExpandedModel(expanded ? null : model.id)
+                        }, expanded ? t('collapseParams') : t('expandParams'))
+                      : null)
+                  )]
+                  if (expanded) {
+                    rows.push(h('tr', { key: model.id + ':params', className: 'aac-param-row' },
+                      h('td', { colSpan: 7 },
+                        h('div', { className: 'aac-param-box' },
+                          h('div', { className: 'aac-hint' }, `${t('paramsTitle')} (${model.params?.length ?? 0})`),
+                          h('table', { className: 'aac-table aac-param-table' },
+                            h('thead', null, h('tr', null,
+                              h('th', null, t('paramName')),
+                              h('th', null, t('paramType')),
+                              h('th', null, t('paramDefault')),
+                              h('th', null, t('paramValues')),
+                              h('th', null, t('paramDesc'))
+                            )),
+                            h('tbody', null, (model.params ?? []).map(param => h('tr', { key: param.name },
+                              h('td', null, h('span', { className: 'aac-mono' }, param.name)),
+                              h('td', null, param.type ?? '—'),
+                              h('td', null, param.default === undefined ? '—' : String(param.default)),
+                              h('td', null, Array.isArray(param.values) ? param.values.join(', ') : '—'),
+                              h('td', { className: 'aac-muted' }, param.description ?? '')
+                            )))
+                          ),
+                          model.session_options && Object.keys(model.session_options).length > 0
+                            ? h(React.Fragment, null,
+                              h('div', { className: 'aac-hint' }, t('sessionOptionsTitle')),
+                              h('div', { className: 'aac-mono aac-session' },
+                                Object.entries(model.session_options).map(([k, v]) => `${k} = ${String(v)}`).join('\n')))
+                            : null,
+                          h('div', { className: 'aac-hint' },
+                            `${t('deviceLabel')}: ${model.device ?? '—'} · ${t('configuredLabel')}: ${model.configured === true ? t('yes') : t('no')}`)
+                        )
+                      )
+                    ))
+                  }
+                  return rows
                 }))
               )
             )
@@ -715,7 +814,7 @@ window.__ModuleLoader__.load({
               h(OptionEditor, {
                 label: t('asrOptions'),
                 hint: t('optionsHint'),
-                placeholder: t('optionsPlaceholder'),
+                placeholder: optionsExample('asr', config.asrModel),
                 text: texts.asrOptions,
                 errors: asrParsed.errors,
                 disabled: busy,
@@ -728,7 +827,7 @@ window.__ModuleLoader__.load({
               h(OptionEditor, {
                 label: t('ttsOptions'),
                 hint: t('optionsHint'),
-                placeholder: t('optionsPlaceholder'),
+                placeholder: optionsExample('tts', config.ttsModel),
                 text: texts.ttsOptions,
                 errors: ttsParsed.errors,
                 disabled: busy,

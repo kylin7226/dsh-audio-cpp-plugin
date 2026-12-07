@@ -236,7 +236,9 @@ function createClient(config, { onRate } = {}) {
   /** The server's model roster, cached briefly so discovery stays cheap. */
   async function listModels(signal) {
     if (modelsCache && Date.now() - modelsCachedAt < MODELS_CACHE_TTL_MS) return modelsCache
-    const res = await request('/v1/models', {}, signal)
+    // include_params so capability detection (speed/seed/instruct/...) works
+    // from the same cached roster the auto-discovery uses.
+    const res = await request('/v1/models?include_params=true', {}, signal)
     const json = await res.json()
     modelsCache = Array.isArray(json.data) ? json.data : []
     modelsCachedAt = Date.now()
@@ -264,6 +266,13 @@ function createClient(config, { onRate } = {}) {
       throw new Error(`No ${task} model is registered on the audio.cpp server at ${config.serverUrl}. Register one in the server config, or set ${task === 'asr' ? 'asrModel' : 'ttsModel'} in the plugin configuration.`)
     }
     return found.id
+  }
+
+  /** Declared request-option names of one model, from the cached roster. */
+  async function modelParamNames(modelId, signal) {
+    const models = await listModels(signal)
+    const entry = models.find(model => model.id === modelId)
+    return new Set((entry?.params ?? []).map(param => param.name))
   }
 
   /** Transcribe complete WAV bytes; returns text plus measured durations. */
@@ -344,7 +353,12 @@ function createClient(config, { onRate } = {}) {
     if (instruct) body.instruct = instruct
     // Speaking-rate multiplier and deterministic seed are top-level speech
     // fields on audio.cpp >= 0.9.6; seed -1 asks for a fresh random seed.
-    const rate = speed ?? config.defaultSpeed
+    // Only send what the selected model declares: an explicit request value
+    // is passed through (the server validates it), but the configured default
+    // speed is applied only to speed-capable models so a model swap never
+    // turns a working synthesis into a rejection.
+    const declared = await modelParamNames(modelId, signal)
+    const rate = speed ?? (declared.has('speed') ? config.defaultSpeed : undefined)
     if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0 && rate !== 1) body.speed = rate
     if (seed !== undefined && seed !== null) body.seed = seed
     if (config.ttsOptions && Object.keys(config.ttsOptions).length > 0) {
@@ -680,9 +694,25 @@ function registerConfigRoutes(ctx, config) {
           // Health and the model roster are independent, so probe them together.
           const [healthProbe, modelsProbe] = await Promise.all([
             probe('/health'),
-            probe('/v1/models?include_params=true')
+            probe('/v1/models?include_params=true&include_session_options=true')
           ])
           const list = modelsProbe.ok && Array.isArray(modelsProbe.body?.data) ? modelsProbe.body.data : []
+
+          // Per-model capabilities derived from the declared request options
+          // and session mode — what the UI badges and the tools rely on.
+          for (const model of list) {
+            const names = new Set((model.params ?? []).map(param => param.name))
+            model.capabilities = {
+              speed: names.has('speed') || names.has('speaking_rate'),
+              seed: names.has('seed'),
+              instruct: names.has('instruct') || names.has('instruction'),
+              voiceRef: names.has('reference_text') || model.task === 'tts',
+              streaming: model.mode === 'streaming',
+              timestamps: names.has('return_timestamps'),
+              context: model.task === 'asr',
+              languages: names.has('language')
+            }
+          }
 
           // Voice discovery must follow the model the page is showing right now, so an
       // unsaved pick in the model selector still lists that model's voices.
