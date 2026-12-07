@@ -44,6 +44,7 @@ export const Config = z.object({
   allowOutputOutsideWorkspace: z.boolean().default(false),
   ttsSampleRate: z.number().min(8000).max(96000).default(24000),
   ttsMaxCharacters: z.number().min(100).default(5000),
+  defaultSpeed: z.number().min(0.25).max(4).default(1),
   readAloudVoices: z.array(z.string()).default([]),
   asrOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({}),
   ttsOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({})
@@ -262,13 +263,16 @@ function createClient(config) {
   }
 
   /** Transcribe complete WAV bytes; returns text plus measured durations. */
-  async function transcribe(wavBytes, { language, model, signal, filename = 'audio.wav', stream } = {}) {
+  async function transcribe(wavBytes, { language, context, model, signal, filename = 'audio.wav', stream } = {}) {
     const modelId = model ?? await resolveModel('asr', config.asrModel, signal)
     const form = new FormData()
     form.append('model', modelId)
     form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), filename)
     const hint = language ?? config.language
     if (hint && hint !== 'auto') form.append('language', hint)
+    // Recognition context (hotwords, spellings) biases the decoder toward the
+    // given terms; audio.cpp >= 0.9.6 accepts it as the multipart `text` field.
+    if (context && context.trim() !== '') form.append('text', context.trim())
     if (config.asrOptions && Object.keys(config.asrOptions).length > 0) {
       form.append('options', JSON.stringify(config.asrOptions))
     }
@@ -276,9 +280,13 @@ function createClient(config) {
     // already-uploaded recording; it shortens time-to-first-text but never
     // changes the final transcript.
     const wantStream = stream ?? config.asrMode === 'stream'
+    // The details route answers the same text plus the detected language and
+    // any timestamps the model produced; it rejects stream=true, so streaming
+    // stays on the plain route.
+    const useDetails = !wantStream
     if (wantStream) form.append('stream', 'true')
 
-    const res = await request('/v1/audio/transcriptions', { method: 'POST', body: form }, signal)
+    const res = await request(useDetails ? '/v1/audio/transcriptions/details' : '/v1/audio/transcriptions', { method: 'POST', body: form }, signal)
     const isSse = (res.headers.get('content-type') ?? '').includes('text/event-stream')
     if (isSse) {
       // The body is an event stream; it cannot be re-read as JSON afterwards.
@@ -304,12 +312,13 @@ function createClient(config) {
       text,
       audioSeconds: (timing.audio_duration_ms ?? 0) / 1000 || wavSeconds(wavBytes) || 0,
       inferenceSeconds: (timing.wall_ms ?? 0) / 1000,
+      detectedLanguage: typeof json.language === 'string' ? json.language : undefined,
       mode: 'offline'
     }
   }
 
   /** Synthesize text to WAV bytes. */
-  async function synthesize({ text, voice, instruct, voiceRef, referenceText, model, signal }) {
+  async function synthesize({ text, voice, instruct, voiceRef, referenceText, speed, seed, model, signal }) {
     const modelId = model ?? await resolveModel('tts', config.ttsModel, signal)
     const body = {
       model: modelId,
@@ -329,6 +338,11 @@ function createClient(config) {
     }
     if (selectedVoice) body.voice = selectedVoice
     if (instruct) body.instruct = instruct
+    // Speaking-rate multiplier and deterministic seed are top-level speech
+    // fields on audio.cpp >= 0.9.6; seed -1 asks for a fresh random seed.
+    const rate = speed ?? config.defaultSpeed
+    if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0 && rate !== 1) body.speed = rate
+    if (seed !== undefined && seed !== null) body.seed = seed
     if (config.ttsOptions && Object.keys(config.ttsOptions).length > 0) {
       body.options = { ...config.ttsOptions }
     }
@@ -526,6 +540,12 @@ function sanitizeConfig(input) {
     }
     out.ttsMaxCharacters = Math.round(input.ttsMaxCharacters)
   }
+  if (input.defaultSpeed !== undefined) {
+    if (typeof input.defaultSpeed !== 'number' || !Number.isFinite(input.defaultSpeed) || input.defaultSpeed < 0.25 || input.defaultSpeed > 4) {
+      throw new Error('defaultSpeed must be a number between 0.25 and 4')
+    }
+    out.defaultSpeed = input.defaultSpeed
+  }
   if (input.readAloudVoices !== undefined) {
     if (!Array.isArray(input.readAloudVoices) || input.readAloudVoices.some(item => typeof item !== 'string')) {
       throw new Error('readAloudVoices must be an array of strings')
@@ -576,6 +596,7 @@ function configView(config) {
     allowOutputOutsideWorkspace: config.allowOutputOutsideWorkspace === true,
     ttsSampleRate: config.ttsSampleRate ?? 24000,
     ttsMaxCharacters: config.ttsMaxCharacters ?? 5000,
+    defaultSpeed: config.defaultSpeed ?? 1,
     readAloudVoices: Array.isArray(config.readAloudVoices) ? config.readAloudVoices : [],
     asrOptions: config.asrOptions ?? {},
     ttsOptions: config.ttsOptions ?? {}
@@ -914,6 +935,10 @@ export function apply(ctx, config) {
         language: {
           type: 'string',
           description: 'Optional language hint accepted by the configured ASR model, e.g. auto, zh, en, yue, ja, ko for SenseVoice. Omit to let the server decide.'
+        },
+        context: {
+          type: 'string',
+          description: 'Optional recognition context: hotwords, names, or spellings the audio likely contains (e.g. "audio.cpp DeepSeek"). Biases the decoder toward these terms. Requires audio.cpp >= 0.9.6.'
         }
       },
       output: {
@@ -925,7 +950,8 @@ export function apply(ctx, config) {
             audioSeconds: { type: 'number', required: true, description: 'Input audio duration.' },
             inferenceSeconds: { type: 'number', required: true, description: 'Server inference wall time.' },
             mode: { type: 'string', required: true, description: 'Recognition path used: stream (incremental transcript events) or offline.' },
-            timeToFirstTextSeconds: { type: 'number', description: 'Stream mode only: time until the first transcript event.' }
+            timeToFirstTextSeconds: { type: 'number', description: 'Stream mode only: time until the first transcript event.' },
+            detectedLanguage: { type: 'string', description: 'Language the model detected or was configured with, when reported.' }
           }
         },
         render: (_args, value) => [{
@@ -982,7 +1008,7 @@ export function apply(ctx, config) {
         }
         try {
           exec.signal.throwIfAborted()
-          const result = await client.transcribe(wavBytes, { language: args.language, signal: exec.signal })
+          const result = await client.transcribe(wavBytes, { language: args.language, context: args.context, signal: exec.signal })
           const value = {
             text: result.text,
             audioSeconds: round3(result.audioSeconds),
@@ -992,6 +1018,7 @@ export function apply(ctx, config) {
           if (result.timeToFirstTextSeconds !== undefined) {
             value.timeToFirstTextSeconds = round3(result.timeToFirstTextSeconds)
           }
+          if (result.detectedLanguage !== undefined) value.detectedLanguage = result.detectedLanguage
           return value
         } finally {
           await cleanup()
@@ -1001,7 +1028,7 @@ export function apply(ctx, config) {
 
     const disposeSynthesize = ctx.tools.register(defineTool({
       name: 'speech_synthesize',
-      description: 'Synthesize speech from text to a local WAV file with an audio.cpp TTS server. Voice accepts either a reference-library name or a built-in voice id packaged with the model; omit it to use the configured default, the server default, or the first reference voice when the model requires a reference. Returns the written file path; deliver the audio to the user with present.',
+      description: 'Synthesize speech from text to a local WAV file with an audio.cpp TTS server. Voice accepts a reference-library name, a built-in voice id, or voiceRef (a local WAV to clone any voice from). Supports speed and seed on capable models. Returns the written file path; deliver the audio to the user with present.',
       parameters: {
         text: {
           type: 'string',
@@ -1019,6 +1046,22 @@ export function apply(ctx, config) {
         instruct: {
           type: 'string',
           description: 'Optional speaking-style instruction, e.g. "用温柔平静的语气说". Only honored by instruct-capable models.'
+        },
+        voiceRef: {
+          type: 'string',
+          description: 'Local WAV file to clone the voice from (zero-shot models such as CosyVoice3). Sent inline to the server; overrides voice. Requires audio.cpp >= 0.9.6 and a reference of at most 5 MiB. Pair with referenceText for best quality.'
+        },
+        referenceText: {
+          type: 'string',
+          description: 'Transcript of the voiceRef audio; improves cloning accuracy when provided.'
+        },
+        speed: {
+          type: 'number',
+          description: 'Speaking-rate multiplier, e.g. 1.25 for faster speech. Only honored by models that declare speed support. Omit for the configured default.'
+        },
+        seed: {
+          type: 'integer',
+          description: 'Deterministic generation seed; -1 selects a fresh random seed. Omit to let the server choose.'
         }
       },
       output: {
@@ -1049,7 +1092,9 @@ export function apply(ctx, config) {
         title: 'Synthesize speech',
         rawInput: {
           text: args.text.length > 120 ? `${args.text.slice(0, 120)}…` : args.text,
-          ...(args.voice ? { voice: args.voice } : {})
+          ...(args.voice ? { voice: args.voice } : {}),
+          ...(args.voiceRef ? { voiceRef: baseName(args.voiceRef) } : {}),
+          ...(args.speed !== undefined ? { speed: args.speed } : {})
         },
         ...(args.output ? { locations: [{ path: args.output }] } : {})
       }),
@@ -1083,10 +1128,33 @@ export function apply(ctx, config) {
             throw new Error(`Output path is outside the session working directory: ${outPath}. Write inside it, or set allowOutputOutsideWorkspace to true.`)
           }
         }
+        // Inline reference audio: read the local WAV and send it as base64 so
+        // the server needs no pre-staged file (audio.cpp >= 0.9.6, 5 MiB cap).
+        let voiceRef
+        if (args.voiceRef) {
+          const refTarget = await ctx.fs.resolve(args.voiceRef, { cwd, signal: exec.signal })
+          const refInfo = await ctx.fs.stat(refTarget, exec.signal)
+          if (refInfo === undefined || refInfo.type !== 'file') {
+            throw new Error(`Reference audio not found: ${args.voiceRef}`)
+          }
+          const refPath = ctx.fs.processPath(refTarget)
+          const refBytes = await readFile(refPath)
+          if (refBytes.length > 5 * 1024 * 1024) {
+            throw new Error(`Reference audio exceeds the 5 MiB inline limit (${(refBytes.length / 1048576).toFixed(1)} MB). Use a shorter clip.`)
+          }
+          if (refBytes.length < 44 || refBytes.toString('ascii', 0, 4) !== 'RIFF') {
+            throw new Error(`Reference audio must be a WAV file: ${args.voiceRef}`)
+          }
+          voiceRef = { type: 'base64', data: refBytes.toString('base64') }
+        }
         const { buf, voice } = await client.synthesize({
           text: args.text,
-          voice: args.voice,
+          voice: args.voiceRef ? undefined : args.voice,
           instruct: args.instruct,
+          voiceRef,
+          referenceText: args.referenceText,
+          speed: args.speed,
+          seed: args.seed,
           signal: exec.signal
         })
         exec.signal.throwIfAborted()
@@ -1096,7 +1164,7 @@ export function apply(ctx, config) {
           path: hostPath,
           bytes: buf.length,
           audioSeconds: round3(wavSeconds(buf) ?? 0),
-          voice
+          voice: args.voiceRef ? `clone:${baseName(args.voiceRef)}` : voice
         }
       }
     }))

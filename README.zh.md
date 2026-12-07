@@ -10,8 +10,8 @@ audio.cpp 是纯 C++ 的 ggml 音频模型推理引擎（ASR、TTS、VAD、声�
 
 - **GUI 语音输入** — 向 Harness 语音输入子系统注册 `speechToText` provider（`audio-cpp`），输入框的麦克风按钮直接走你的 audio.cpp ASR 模型转写。音频全程留在你自己的基础设施上。
 - **原生回答朗读（DSH 0.2.3+）** — 向 Harness 合成注册表注册 `textToSpeech` provider（`audio-cpp`），内置的朗读功能直接通过你的 audio.cpp TTS 模型以 16-bit 单声道 PCM 流朗读助手回答。音色菜单自动跟随服务端参考音色库；内置音色 ID 可在高级设置中补充。
-- **`speech_transcribe` 工具** — 把本地音频文件转成文字。WAV 直传；mp3/flac/m4a/ogg 等格式经 ffmpeg 转换。返回文本及音频/推理时长。单次输入上限 512 MB 以保护宿主，更长的录音请先切分。
-- **`speech_synthesize` 工具** — 把文字合成为本地 WAV 文件，可选音色与语气指令。未指定音色时用服务端默认；对需要参考音频的零样本模型（如 CosyVoice3），自动取音色库第一个音色。Agent 可用 `present` 把音频交付给你。
+- **`speech_transcribe` 工具** — 把本地音频文件转成文字，支持识别上下文（`context`，热词/拼写提示）并报告检测语言 `detectedLanguage`（需 audio.cpp >= 0.9.6）。WAV 直传；mp3/flac/m4a/ogg 等格式经 ffmpeg 转换。返回文本及音频/推理时长。单次输入上限 512 MB 以保护宿主，更长的录音请先切分。
+- **`speech_synthesize` 工具** — 把文字合成为本地 WAV 文件，支持音色、语气指令、语速（`speed`）、确定性种子（`seed`），以及从任意本地 WAV 零样本克隆声音（`voiceRef`，内联发送；需 audio.cpp >= 0.9.6）。未指定音色时用服务端默认；对需要参考音频的零样本模型（如 CosyVoice3），自动取音色库第一个音色。Agent 可用 `present` 把音频交付给你。
 - **模型自动发现** — 模型 id 可配置，也可留空时由插件从服务端 `/v1/models` 按任务（`asr` / `tts`）自动选取。
 - **实时 / 非实时识别** — 可让服务端边解码边返回转写事件（`stream`），或整段解码后一次返回（`offline`）；`speech_transcribe` 结果会标明实际走的路径，流式时还给出首个文本耗时。
 - **工具卡片** — 两个工具都会渲染待处理卡片（转写显示文件并可跳转；合成预览文本与音色）和结果卡片（汇总时长与音色），而非原始工具输出。
@@ -114,6 +114,7 @@ Bundle 会插入四行：插件本体、DSH 语音转写服务（默认 provider
 | `allowOutputOutsideWorkspace` | `false` | 为 false 时 `speech_synthesize` 只能写入当前会话工作区；启用后允许任意输出路径。 |
 | `ttsSampleRate` | `24000` | 向原生朗读播放器声明的采样率；须与服务端 TTS 输出一致（CosyVoice3 输出 24 kHz）。 |
 | `ttsMaxCharacters` | `5000` | 单次朗读合成接受的最长文本。 |
+| `defaultSpeed` | `1` | 合成与原生朗读的默认语速倍率（0.25–4）；仅支持 speed 的模型生效。 |
 | `readAloudVoices` | `[]` | 朗读菜单的额外音色 ID——用于服务端不枚举的内置音色（如 Kokoro 的 `af_heart`）。 |
 | `asrOptions` | `{}` | `/v1/audio/transcriptions` 的请求参数，以 `options` 表单字段发送 |
 | `ttsOptions` | `{}` | `/v1/audio/speech` 的请求参数，以 `options` 发送 |

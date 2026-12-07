@@ -46,6 +46,8 @@ window.__ModuleLoader__.load({
       ttsSampleRate: '朗读采样率 (Hz)',
       ttsSampleRateHint: '须与服务端 TTS 输出一致（CosyVoice3 为 24000）',
       ttsMaxCharacters: '朗读单次字数上限',
+      defaultSpeed: '默认语速',
+      defaultSpeedHint: '0.25–4 的倍率；1 为原速。仅支持 speed 的模型生效（如 CosyVoice3），也用于原生朗读',
       readAloudVoices: '额外朗读音色',
       readAloudVoicesHint: '逗号分隔；内置音色 ID 服务端不枚举，在此补充后出现在朗读菜单',
       modelsUnavailable: '无法读取模型列表',
@@ -139,6 +141,8 @@ window.__ModuleLoader__.load({
       ttsSampleRate: 'Read-aloud sample rate (Hz)',
       ttsSampleRateHint: 'Must match the server TTS output (24000 for CosyVoice3)',
       ttsMaxCharacters: 'Read-aloud characters per call',
+      defaultSpeed: 'Default speaking rate',
+      defaultSpeedHint: 'Multiplier 0.25-4; 1 is normal. Only models declaring speed support honor it (e.g. CosyVoice3); also applies to native read aloud',
       readAloudVoices: 'Extra read-aloud voices',
       readAloudVoicesHint: 'Comma-separated; built-in voice ids are not enumerated by the server — add them here to appear in the read-aloud menu',
       modelsUnavailable: 'The model list could not be read',
@@ -801,6 +805,21 @@ window.__ModuleLoader__.load({
                     onChange: event => {
                       const parsed = Number(event.target.value)
                       if (Number.isFinite(parsed)) patch('ttsMaxCharacters', parsed)
+                    }
+                  })
+                ),
+                h(Row, { label: t('defaultSpeed'), hint: t('defaultSpeedHint') },
+                  h('input', {
+                    className: 'aac-control',
+                    type: 'number',
+                    min: 0.25,
+                    max: 4,
+                    step: 0.05,
+                    value: String(config.defaultSpeed ?? 1),
+                    disabled: busy,
+                    onChange: event => {
+                      const parsed = Number(event.target.value)
+                      if (Number.isFinite(parsed)) patch('defaultSpeed', parsed)
                     }
                   })
                 ),
