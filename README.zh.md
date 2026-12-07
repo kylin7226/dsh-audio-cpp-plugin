@@ -62,7 +62,7 @@ audio.cpp 是纯 C++ 的 ggml 音频模型推理引擎（ASR、TTS、VAD、声�
 audiocpp_server --config server.json
 ```
 
-audio.cpp 支持的任意 ASR/TTS 模型家族均可（Qwen3-ASR、Fun-ASR-Nano、Kokoro、Qwen3-TTS 等）。完整选项、音色库（`voice_dir`）与流式模式见 [audio.cpp 服务指南](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md) 和 [模型文档](https://github.com/0xShug0/audio.cpp/blob/main/docs/usage.md)。
+audio.cpp 支持的任意 ASR/TTS 模型家族均可（Qwen3-ASR、Fun-ASR-Nano、Kokoro、Qwen3-TTS 等）。模型 id、音色与输出采样率均为自动发现/探测，服务端换模型无需改插件；语言提示按模型接受的形式原样传递（代码或名称均可）。完整选项、音色库（`voice_dir`）与流式模式见 [audio.cpp 服务指南](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md) 和 [模型文档](https://github.com/0xShug0/audio.cpp/blob/main/docs/usage.md)。
 
 ## 安装
 
@@ -112,7 +112,9 @@ Bundle 会插入四行：插件本体、DSH 语音转写服务（默认 provider
 | `asrMode` | `auto` | `offline` 整段解码一次返回，`stream` 增量返回转写事件。`auto` 与 `offline` 都走非实时；GUI 语音输入始终走实时。 |
 | `asrLanguages` | `['auto','zh','en','yue','ja','ko']` | GUI 语音输入语言选择器提供的语言提示。按你实际 ASR 模型支持的语言填写（如 Qwen3-ASR 支持更多）。`auto` 始终包含。 |
 | `allowOutputOutsideWorkspace` | `false` | 为 false 时 `speech_synthesize` 只能写入当前会话工作区；启用后允许任意输出路径。 |
-| `ttsSampleRate` | `24000` | 向原生朗读播放器声明的采样率；须与服务端 TTS 输出一致（CosyVoice3 输出 24 kHz）。 |
+| `ttsSampleRate` | `24000` | 原生朗读播放器的初始采样率；自动探测开启时以实际合成的 WAV 头为准。 |
+| `ttsSampleRateAuto` | `true` | 从每次合成的 WAV 头读取真实输出采样率并自动重新注册朗读 provider——服务端换 TTS 模型无需改配置。 |
+| `asrInputSampleRate` | `16000` | ffmpeg 转换非 WAV 输入的目标采样率；按你的 ASR 模型要求设置（多数为 16 kHz）。 |
 | `ttsMaxCharacters` | `5000` | 单次朗读合成接受的最长文本。 |
 | `defaultSpeed` | `1` | 合成与原生朗读的默认语速倍率（0.25–4）；仅支持 speed 的模型生效。 |
 | `readAloudVoices` | `[]` | 朗读菜单的额外音色 ID——用于服务端不枚举的内置音色（如 Kokoro 的 `af_heart`）。 |

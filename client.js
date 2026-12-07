@@ -44,10 +44,14 @@ window.__ModuleLoader__.load({
       providerNone: '未注册',
       ttsVoiceMenu: '朗读音色菜单',
       ttsSampleRate: '朗读采样率 (Hz)',
-      ttsSampleRateHint: '须与服务端 TTS 输出一致（CosyVoice3 为 24000）',
+      ttsSampleRateAuto: '自动探测输出采样率',
+      ttsSampleRateAutoHint: '从每次合成的 WAV 头读取真实采样率并自动更新朗读注册，换模型无需改配置',
+      asrInputSampleRate: '识别输入采样率 (Hz)',
+      asrInputSampleRateHint: '非 WAV 文件经 ffmpeg 转换到此采样率；须匹配 ASR 模型要求（多数为 16000）',
+      ttsSampleRateHint: '自动探测开启时以实际合成输出的 WAV 头为准；此值仅作探测前的初始值',
       ttsMaxCharacters: '朗读单次字数上限',
       defaultSpeed: '默认语速',
-      defaultSpeedHint: '0.25–4 的倍率；1 为原速。仅支持 speed 的模型生效（如 CosyVoice3），也用于原生朗读',
+      defaultSpeedHint: '0.25–4 的倍率；1 为原速。仅声明支持 speed 的模型生效，也用于原生朗读',
       readAloudVoices: '额外朗读音色',
       readAloudVoicesHint: '逗号分隔；内置音色 ID 服务端不枚举，在此补充后出现在朗读菜单',
       modelsUnavailable: '无法读取模型列表',
@@ -75,7 +79,7 @@ window.__ModuleLoader__.load({
       serverDefaultVoice: '留空则由服务端决定',
       voiceHint: '填参考音色库名称，或模型自带的内置音色 ID（是否支持取决于所选模型）',
       referenceVoices: '参考音色库',
-      noReferenceVoices: '本模型未提供参考音色；克隆类模型（如 CosyVoice3）必须要有参考音色才能合成',
+      noReferenceVoices: '本模型未提供参考音色；零样本克隆类模型必须有参考音色才能合成',
       builtInNote: '内置音色（如 Kokoro 的 af_heart）打包在模型权重里，服务端不列出，需按该模型文档填写其 ID',
       voiceKindLibrary: '参考音色',
       voiceKindCustom: '自定义 / 内置 ID',
@@ -139,10 +143,14 @@ window.__ModuleLoader__.load({
       providerNone: 'not registered',
       ttsVoiceMenu: 'Read-aloud voice menu',
       ttsSampleRate: 'Read-aloud sample rate (Hz)',
-      ttsSampleRateHint: 'Must match the server TTS output (24000 for CosyVoice3)',
+      ttsSampleRateAuto: 'Auto-detect output sample rate',
+      ttsSampleRateAutoHint: 'Reads the real rate from each synthesized WAV header and updates the read-aloud registration; model swaps need no config change',
+      asrInputSampleRate: 'ASR input sample rate (Hz)',
+      asrInputSampleRateHint: 'Non-WAV files are converted to this rate by ffmpeg; must match the ASR model requirement (usually 16000)',
+      ttsSampleRateHint: 'With auto-detect on, the actual synthesized WAV header wins; this is only the initial value',
       ttsMaxCharacters: 'Read-aloud characters per call',
       defaultSpeed: 'Default speaking rate',
-      defaultSpeedHint: 'Multiplier 0.25-4; 1 is normal. Only models declaring speed support honor it (e.g. CosyVoice3); also applies to native read aloud',
+      defaultSpeedHint: 'Multiplier 0.25-4; 1 is normal. Only models declaring speed support honor it; also applies to native read aloud',
       readAloudVoices: 'Extra read-aloud voices',
       readAloudVoicesHint: 'Comma-separated; built-in voice ids are not enumerated by the server — add them here to appear in the read-aloud menu',
       modelsUnavailable: 'The model list could not be read',
@@ -170,7 +178,7 @@ window.__ModuleLoader__.load({
       serverDefaultVoice: 'Empty: the server decides',
       voiceHint: 'A reference-library name, or a built-in voice id the selected model packages',
       referenceVoices: 'Reference library',
-      noReferenceVoices: 'This model exposes no reference voices; cloning models such as CosyVoice3 cannot synthesize without one',
+      noReferenceVoices: 'This model exposes no reference voices; zero-shot cloning models cannot synthesize without one',
       builtInNote: 'Built-in voices (e.g. af_heart for Kokoro) are packaged in the model weights and are not listed by the server; enter the id its documentation specifies',
       voiceKindLibrary: 'reference voice',
       voiceKindCustom: 'custom / built-in id',
@@ -792,6 +800,29 @@ window.__ModuleLoader__.load({
                     onChange: event => {
                       const parsed = Number(event.target.value)
                       if (Number.isFinite(parsed)) patch('ttsSampleRate', parsed)
+                    }
+                  })
+                ),
+                h(Row, { label: t('ttsSampleRateAuto'), hint: t('ttsSampleRateAutoHint') },
+                  h('input', {
+                    type: 'checkbox',
+                    className: 'aac-check',
+                    checked: config.ttsSampleRateAuto !== false,
+                    disabled: busy,
+                    onChange: event => patch('ttsSampleRateAuto', event.target.checked)
+                  })
+                ),
+                h(Row, { label: t('asrInputSampleRate'), hint: t('asrInputSampleRateHint') },
+                  h('input', {
+                    className: 'aac-control',
+                    type: 'number',
+                    min: 8000,
+                    max: 96000,
+                    value: String(config.asrInputSampleRate ?? 16000),
+                    disabled: busy,
+                    onChange: event => {
+                      const parsed = Number(event.target.value)
+                      if (Number.isFinite(parsed)) patch('asrInputSampleRate', parsed)
                     }
                   })
                 ),

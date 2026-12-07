@@ -62,7 +62,7 @@ Download a prebuilt binary from the [audio.cpp releases](https://github.com/0xSh
 audiocpp_server --config server.json
 ```
 
-Any ASR/TTS families supported by audio.cpp work (Qwen3-ASR, Fun-ASR-Nano, Kokoro, Qwen3-TTS, ...). See the [audio.cpp server guide](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md) and [model docs](https://github.com/0xShug0/audio.cpp/blob/main/docs/usage.md) for the full options, voice libraries (`voice_dir`), and streaming modes.
+Any ASR/TTS families supported by audio.cpp work (Qwen3-ASR, Fun-ASR-Nano, Kokoro, Qwen3-TTS, ...). Model ids, voices, and the output sample rate are discovered or auto-detected, so swapping models on the server needs no plugin change; language hints pass through in whatever form your model accepts (codes or names). See the [audio.cpp server guide](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md) and [model docs](https://github.com/0xShug0/audio.cpp/blob/main/docs/usage.md) for the full options, voice libraries (`voice_dir`), and streaming modes.
 
 ## Install
 
@@ -112,7 +112,9 @@ The same fields are editable by hand in the profile's `cordis.patch.yml` (the us
 | `asrMode` | `auto` | `offline` for one answer, `stream` for incremental transcript events. `auto` and `offline` both use the offline path; the GUI voice input always streams. |
 | `asrLanguages` | `['auto','zh','en','yue','ja','ko']` | Language hints offered in the GUI voice-input picker. Set these to what your ASR model actually supports (e.g. Qwen3-ASR covers many more). `auto` is always included. |
 | `allowOutputOutsideWorkspace` | `false` | When false, `speech_synthesize` may only write inside the current session workspace. Enable to allow arbitrary output paths. |
-| `ttsSampleRate` | `24000` | Sample rate advertised to the native read-aloud player; must match the server TTS output (CosyVoice3 emits 24 kHz). |
+| `ttsSampleRate` | `24000` | Initial sample rate for the native read-aloud player; with auto-detect on, the actual synthesized WAV header wins. |
+| `ttsSampleRateAuto` | `true` | Read the real output rate from each synthesized WAV header and re-register the read-aloud provider automatically — swapping the server's TTS model needs no config change. |
+| `asrInputSampleRate` | `16000` | Rate ffmpeg converts non-WAV inputs to; match your ASR model's requirement (most want 16 kHz). |
 | `ttsMaxCharacters` | `5000` | Longest text one read-aloud synthesis call accepts. |
 | `defaultSpeed` | `1` | Default speaking-rate multiplier (0.25–4) for synthesis and native read aloud; only speed-capable models honor it. |
 | `readAloudVoices` | `[]` | Extra voice ids for the read-aloud menu — use this for built-in voices the server does not enumerate (e.g. Kokoro's `af_heart`). |

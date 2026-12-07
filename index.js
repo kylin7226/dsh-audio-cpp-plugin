@@ -43,8 +43,10 @@ export const Config = z.object({
   ffmpegPath: z.string().default('ffmpeg'),
   allowOutputOutsideWorkspace: z.boolean().default(false),
   ttsSampleRate: z.number().min(8000).max(96000).default(24000),
+  ttsSampleRateAuto: z.boolean().default(true),
   ttsMaxCharacters: z.number().min(100).default(5000),
   defaultSpeed: z.number().min(0.25).max(4).default(1),
+  asrInputSampleRate: z.number().min(8000).max(96000).default(16000),
   readAloudVoices: z.array(z.string()).default([]),
   asrOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({}),
   ttsOptions: z.dict(z.union([z.string(), z.number(), z.boolean()])).default({})
@@ -200,10 +202,12 @@ function describeFailure(error, serverUrl) {
 }
 
 /** Build the shared HTTP client bound to one validated config. */
-function createClient(config) {
+function createClient(config, { onRate } = {}) {
   const base = config.serverUrl.replace(/\/+$/, '')
   let modelsCache
   let modelsCachedAt = 0
+  // Last sample rate observed in a synthesized WAV header (auto-detection).
+  let observedRate
   // Voice libraries differ per model, so cache each model's list separately.
   const voicesCache = new Map()
 
@@ -375,25 +379,48 @@ function createClient(config) {
    */
   async function* synthesizePcm({ text, voice, signal }) {
     const { buf } = await synthesize({ text, voice, signal })
-    const pcm = wavPcmPayload(buf)
-    if (pcm === undefined) {
+    const parsed = wavPcmPayload(buf)
+    if (parsed === undefined) {
       throw new SpeechSynthesisError('service-error', 'audio.cpp returned WAV without a readable PCM data chunk')
     }
+    // The WAV header is the ground truth for the model's output rate; report
+    // it to the registry so a model swap never plays at the wrong speed.
+    const actualRate = parsed.sampleRate
+    if (actualRate && config.ttsSampleRateAuto !== false && actualRate !== observedRate) {
+      observedRate = actualRate
+      onRate?.(actualRate)
+    }
+    const rate = (config.ttsSampleRateAuto !== false && actualRate) ? actualRate : (config.ttsSampleRate ?? 24000)
     // ~100 ms of audio per pull at the configured rate keeps playback responsive.
-    const chunkBytes = Math.max(2, Math.round(config.ttsSampleRate / 10) * 2)
-    for (let off = 0; off < pcm.length; off += chunkBytes) {
+    const chunkBytes = Math.max(2, Math.round(rate / 10) * 2)
+    for (let off = 0; off < parsed.pcm.length; off += chunkBytes) {
       signal?.throwIfAborted()
-      yield pcm.subarray(off, Math.min(off + chunkBytes, pcm.length))
+      yield parsed.pcm.subarray(off, Math.min(off + chunkBytes, parsed.pcm.length))
     }
   }
 
   return { base, transcribe, synthesize, synthesizePcm, health, listModels, listVoices }
 }
 
-/** Extract the pcm-s16le payload from a canonical mono 16-bit WAV buffer. */
+/** Read the sample rate from a WAV fmt chunk; undefined when not parseable. */
+function wavSampleRate(buf) {
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') return undefined
+  let off = 12
+  while (off + 8 <= buf.length) {
+    const id = buf.toString('ascii', off, off + 4)
+    const size = buf.readUInt32LE(off + 4)
+    const body = off + 8
+    if (id === 'fmt ' && size >= 16 && body + 8 <= buf.length) return buf.readUInt32LE(body + 4)
+    off = body + size + (size & 1)
+  }
+  return undefined
+}
+
+/** Extract the pcm-s16le payload and its rate from a mono 16-bit WAV buffer. */
 function wavPcmPayload(buf) {
   if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') return undefined
   let off = 12
+  let rate
   while (off + 8 <= buf.length) {
     const id = buf.toString('ascii', off, off + 4)
     const size = buf.readUInt32LE(off + 4)
@@ -402,16 +429,17 @@ function wavPcmPayload(buf) {
       const channels = buf.readUInt16LE(body + 2)
       const bits = buf.readUInt16LE(body + 14)
       if (channels !== 1 || bits !== 16) return undefined
+      rate = buf.readUInt32LE(body + 4)
     } else if (id === 'data') {
       const available = Math.max(0, buf.length - body)
-      return buf.subarray(body, body + Math.min(size, available))
+      return { pcm: buf.subarray(body, body + Math.min(size, available)), sampleRate: rate }
     }
     off = body + size + (size & 1)
   }
   return undefined
 }
 
-/** Convert any non-WAV audio to 16 kHz mono PCM16 WAV with ffmpeg. */
+/** Convert any non-WAV audio to mono PCM16 WAV at the ASR model's input rate. */
 async function convertToWav(config, inputPath, signal) {
   const dir = await mkdtemp(`${tmpdir()}/audio-cpp-plugin-`)
   const out = `${dir}/input-16k.wav`
@@ -420,7 +448,7 @@ async function convertToWav(config, inputPath, signal) {
     await new Promise((resolve, reject) => {
       const proc = spawn(config.ffmpegPath, [
         '-nostdin', '-y', '-i', inputPath,
-        '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', out
+        '-ar', String(config.asrInputSampleRate ?? 16000), '-ac', '1', '-c:a', 'pcm_s16le', out
       ], { stdio: ['ignore', 'ignore', 'pipe'] })
       let err = ''
       let settled = false
@@ -534,6 +562,16 @@ function sanitizeConfig(input) {
     }
     out.ttsSampleRate = Math.round(input.ttsSampleRate)
   }
+  if (input.ttsSampleRateAuto !== undefined) {
+    if (typeof input.ttsSampleRateAuto !== 'boolean') throw new Error('ttsSampleRateAuto must be a boolean')
+    out.ttsSampleRateAuto = input.ttsSampleRateAuto
+  }
+  if (input.asrInputSampleRate !== undefined) {
+    if (typeof input.asrInputSampleRate !== 'number' || !Number.isFinite(input.asrInputSampleRate) || input.asrInputSampleRate < 8000 || input.asrInputSampleRate > 96000) {
+      throw new Error('asrInputSampleRate must be a number between 8000 and 96000')
+    }
+    out.asrInputSampleRate = Math.round(input.asrInputSampleRate)
+  }
   if (input.ttsMaxCharacters !== undefined) {
     if (typeof input.ttsMaxCharacters !== 'number' || !Number.isFinite(input.ttsMaxCharacters) || input.ttsMaxCharacters < 100) {
       throw new Error('ttsMaxCharacters must be a number >= 100')
@@ -595,6 +633,8 @@ function configView(config) {
     ffmpegPath: config.ffmpegPath,
     allowOutputOutsideWorkspace: config.allowOutputOutsideWorkspace === true,
     ttsSampleRate: config.ttsSampleRate ?? 24000,
+    ttsSampleRateAuto: config.ttsSampleRateAuto !== false,
+    asrInputSampleRate: config.asrInputSampleRate ?? 16000,
     ttsMaxCharacters: config.ttsMaxCharacters ?? 5000,
     defaultSpeed: config.defaultSpeed ?? 1,
     readAloudVoices: Array.isArray(config.readAloudVoices) ? config.readAloudVoices : [],
@@ -768,15 +808,21 @@ function synthesisFailure(error) {
  * re-registers when the roster changes so the read-aloud voice menu follows
  * the server without a restart.
  */
-function registerTtsProvider(ctx, config, client, log) {
+function registerTtsProvider(ctx, config, client, log, rateRef) {
   ctx.effect(() => {
     let disposed = false
     let unregister
     let currentVoices = []
+    let lastRegisteredRate
     // Availability tracks the last probe so the GUI can explain a refusal.
     let availability = { phase: 'ready' }
     const listeners = new Set()
     const notify = () => { for (const listener of listeners) listener() }
+
+    // Auto-detection: the last WAV header rate wins over the configured value
+    // so swapping the server's TTS model never plays audio at the wrong speed.
+    const effectiveRate = () =>
+      (config.ttsSampleRateAuto !== false && rateRef?.rate) ? rateRef.rate : (config.ttsSampleRate ?? 24000)
 
     const voiceMenu = () => {
       const configured = Array.isArray(config.readAloudVoices)
@@ -797,7 +843,7 @@ function registerTtsProvider(ctx, config, client, log) {
         id: 'audio-cpp',
         name: 'audio.cpp TTS',
         location: 'host-local',
-        audio: { encoding: 'pcm-s16le', sampleRate: config.ttsSampleRate ?? 24000 },
+        audio: { encoding: 'pcm-s16le', sampleRate: effectiveRate() },
         maxCharacters: config.ttsMaxCharacters ?? 5000,
         voices
       },
@@ -852,8 +898,10 @@ function registerTtsProvider(ctx, config, client, log) {
         availability = { phase: 'ready' }
         notify()
         const next = [...new Set(library)]
-        if (next.join('\u0000') !== currentVoices.join('\u0000')) {
+        const rateChanged = lastRegisteredRate !== effectiveRate()
+        if (next.join('\u0000') !== currentVoices.join('\u0000') || rateChanged) {
           currentVoices = next
+          lastRegisteredRate = effectiveRate()
           await install(voiceMenu())
         }
       } catch (error) {
@@ -865,6 +913,9 @@ function registerTtsProvider(ctx, config, client, log) {
     }
     void refresh()
     const timer = ctx.interval(refresh, 60000)
+    // A synthesis that observed a new WAV-header rate triggers an immediate
+    // re-register so the registry advertises the model's true output rate.
+    if (rateRef) rateRef.onObserved = () => { if (!disposed) void refresh() }
 
     return async () => {
       disposed = true
@@ -882,7 +933,12 @@ export function apply(ctx, config) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`dsh-audio-cpp-plugin serverUrl must be http(s): ${config.serverUrl}`)
   }
-  const client = createClient(config)
+  // Shared rate observation: synthesizePcm reports the WAV-header rate here,
+  // and the TTS provider re-registers with the true rate when it changes.
+  const rateRef = { rate: undefined, onObserved: undefined }
+  const client = createClient(config, {
+    onRate: rate => { rateRef.rate = rate; rateRef.onObserved?.() }
+  })
   const log = ctx.logger('audio-cpp-plugin')
 
   // Language hints the GUI picker offers; match them to the ASR model in use.
@@ -901,7 +957,7 @@ export function apply(ctx, config) {
   // first entry is the default; configured readAloudVoices win, then the
   // configured defaultVoice, then the server's reference library, and finally
   // a placeholder id that lets the server apply its own default preset.
-  registerTtsProvider(ctx, config, client, log)
+  registerTtsProvider(ctx, config, client, log, rateRef)
 
   ctx.effect(() => {
     // Native GUI voice input: the browser records 16 kHz mono WAV and the
@@ -934,7 +990,7 @@ export function apply(ctx, config) {
         },
         language: {
           type: 'string',
-          description: 'Optional language hint accepted by the configured ASR model, e.g. auto, zh, en, yue, ja, ko for SenseVoice. Omit to let the server decide.'
+          description: 'Optional language hint in the form the configured ASR model accepts (codes like zh/en for SenseVoice, names like Chinese/English for Qwen3-ASR). Omit to let the server decide.'
         },
         context: {
           type: 'string',
