@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "audio.cpp speech",
-    "description": "Native speech recognition and synthesis backed by an audio.cpp server: GUI microphone voice input, native answer read-aloud (DSH 0.2.3+), the speech_transcribe and speech_synthesize agent tools, and a settings page for the server, models, voices, and model options."
+    "description": "Native speech recognition and synthesis backed by an audio.cpp server: GUI microphone voice input, native answer read-aloud (DSH 0.2.3+), the speech_transcribe and speech_synthesize agent tools, and a settings page for the server, models, voices, and model options.",
+    "detail": "docs/DETAIL.md"
   }
 }

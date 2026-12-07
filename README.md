@@ -189,6 +189,14 @@ Tested with SenseVoice-Small (`sense_asr`) and CosyVoice3 (`cosyvoice3`) on audi
 
 audio.cpp supports far more than ASR/TTS — VAD, speaker diarization, voice conversion, source separation, music generation. The client architecture here is task-agnostic; additional tools can be added on the same server connection. Contributions welcome.
 
+## AI assistance
+
+The bundle ships documentation for both humans and the agent:
+
+- **Bundled skill `audio-cpp-speech`** (`skills/audio-cpp-speech/SKILL.md`) — usage recipes the agent loads before non-trivial audio work: parameter choice, voice cloning, speed/seed semantics, server discovery, and a failure playbook. Registered through the `dsh-audio-cpp-plugin/skill` row; user-invocable as `/audio-cpp-speech`.
+- **Tool guidance** — while the speech tools are callable, a shared system-prompt section summarizes the key rules and points at the skill.
+- **Plugin detail page** — `docs/DETAIL.md` / `docs/DETAIL.zh.md` with a feature illustration, shown on the bundle's Plugins-page card.
+
 ## Development
 
 Plain JavaScript (ESM), no build step. The Host resolves `@deepseek-ai/*` peer packages from the DSH installation at runtime.

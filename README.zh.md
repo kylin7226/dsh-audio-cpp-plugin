@@ -189,6 +189,14 @@ speech_synthesize 工具 ──────────────────�
 
 audio.cpp 的能力远不止 ASR/TTS——还有 VAD、说话人分离、声音转换、音源分离、音乐生成等。本插件的客户端架构与任务无关，可在同一服务连接上继续扩展工具。欢迎贡献。
 
+## AI 辅助文档
+
+插件同时为人类和 Agent 提供文档：
+
+- **随包 skill `audio-cpp-speech`**（`skills/audio-cpp-speech/SKILL.md`）——Agent 在处理复杂音频任务前加载的使用配方：参数选择、声音克隆、语速/种子语义、服务端发现、故障排查手册。经 `dsh-audio-cpp-plugin/skill` 行注册；用户可用 `/audio-cpp-speech` 手动调用。
+- **工具 guidance**——语音工具可调用期间，共享系统提示段概括关键规则并指向该 skill。
+- **插件详情页文档**——`docs/DETAIL.md` / `docs/DETAIL.zh.md` 配功能插图，展示在插件页的 bundle 卡片上。
+
 ## 开发
 
 纯 JavaScript（ESM），无构建步骤。`@deepseek-ai/*` peer 包由宿主在运行时从 DSH 安装中解析。

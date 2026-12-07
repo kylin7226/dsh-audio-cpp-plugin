@@ -1067,6 +1067,11 @@ export function apply(ctx, config) {
           content: result.content
         }
       },
+      guidance: {
+        section: 'tool:audio-cpp-speech',
+        order: 'TOOLS_SDK',
+        text: 'speech_transcribe and speech_synthesize talk to the user\'s audio.cpp server. Pass recognition context (hotwords/spellings) for technical audio; clone any voice with voiceRef plus referenceText; speed and seed only apply to capable models. Load the audio-cpp-speech skill for the full recipes and failure playbook.'
+      },
       timeoutMs: 600000,
       isConcurrencySafe: () => true,
       async execute(args, exec) {
@@ -1196,6 +1201,11 @@ export function apply(ctx, config) {
           title: `Speech saved ${baseName(meta.path)}${suffix}`,
           content: result.content
         }
+      },
+      guidance: {
+        section: 'tool:audio-cpp-speech',
+        order: 'TOOLS_SDK',
+        text: 'speech_transcribe and speech_synthesize talk to the user\'s audio.cpp server. Pass recognition context (hotwords/spellings) for technical audio; clone any voice with voiceRef plus referenceText; speed and seed only apply to capable models. Load the audio-cpp-speech skill for the full recipes and failure playbook.'
       },
       timeoutMs: 600000,
       async execute(args, exec) {

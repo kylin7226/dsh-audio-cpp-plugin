@@ -1,0 +1,1 @@
+![audio.cpp speech: GUI microphone voice input, native answer read-aloud, and the speech_transcribe / speech_synthesize agent tools backed by your audio.cpp server](preview.svg)

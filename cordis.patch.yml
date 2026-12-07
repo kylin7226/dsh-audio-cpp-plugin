@@ -27,4 +27,8 @@
     - id: read-aloud
       name: '@deepseek-ai/dsh-read-aloud'
     - id: ui-read-aloud
-      name: '@deepseek-ai/dsh-client-ui-read-aloud'
+      name: '@deepseek-ai/dsh-client-ui-read-aloud'    # ── Bundled AI skill ─────────────────────────────────────────────────
+    # Registers the audio-cpp-speech skill (usage recipes for the speech
+    # tools) and a short system-prompt section pointing at it.
+    - id: audio-cpp-plugin-skill
+      name: 'dsh-audio-cpp-plugin/skill'

@@ -1,0 +1,1 @@
+![audio.cpp 语音：GUI 麦克风语音输入、原生回答朗读，以及由你的 audio.cpp 服务驱动的 speech_transcribe / speech_synthesize 工具](preview.svg)
